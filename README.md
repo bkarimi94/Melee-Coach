@@ -167,3 +167,35 @@ The application currently follows this general pipeline:
 - Begin Falco-specific analysis
 - Add multi-replay analysis
 - Improve the Streamlit user interface
+## Visual Dashboard Update — November 30, 2026
+
+The Streamlit dashboard now uses a dark analytic style with:
+
+- Two matchup panels showing character names, player names, and portrait images when available.
+- A stage preview selected automatically using the parsed stage name.
+- Redesigned gameplay-statistics cards and coaching-observation sections.
+- A featured match selector when multiple replays are uploaded.
+- The existing multi-replay table, comparison charts, and CSV export.
+
+**No gameplay-statistics calculations were changed in this visual update.**
+
+To install optional Melee-specific portrait and stage images:
+
+```bash
+python scripts/download_artwork.py
+```
+
+The downloader needs an internet connection; it is optional. The interface
+also attempts online image links or shows styled fallback panels. Read
+`assets/ASSET_SOURCES.md` before redistributing any game artwork.
+
+Start the application:
+
+```bash
+source .venv/bin/activate
+python -m streamlit run app.py
+```
+
+The uploaded project archive includes three `.slp` replays under `sample_data/`
+for local testing. They should continue to be excluded from public Git commits
+under the existing `.gitignore`.
