@@ -13,6 +13,9 @@ import streamlit as st
 
 from src.batch_analysis import analyze_one_replay, flatten_match_results
 from src.ui_assets import artwork_src, number_of_local_images
+from src.replay_viewer import extract_viewer_data, get_opening_markers, make_player_html
+from src.replay_parser import load_replay
+import streamlit.components.v1 as components
 
 
 DASHBOARD_CSS = """
@@ -107,6 +110,21 @@ def analyze_uploaded_file(file_bytes, original_name):
         result = analyze_one_replay(temp_path)
         result["filename"] = original_name
         return result
+    finally:
+        if temp_path is not None and os.path.exists(temp_path):
+            os.remove(temp_path)
+
+
+@st.cache_data(show_spinner=False)
+def viewer_from_uploaded_bytes(file_bytes):
+    """Read frames for the selected replay, caching the resulting plain data."""
+    temp_path = None
+    try:
+        with tempfile.NamedTemporaryFile(suffix=".slp", delete=False) as temp_file:
+            temp_file.write(file_bytes)
+            temp_path = temp_file.name
+        game = load_replay(temp_path, skip_frames=False)
+        return extract_viewer_data(game)
     finally:
         if temp_path is not None and os.path.exists(temp_path):
             os.remove(temp_path)
@@ -217,10 +235,12 @@ def main():
         return
 
     matches = []
+    successful_uploads = []
     with st.spinner("Reading and analyzing replays..."):
         for uploaded in uploaded_files:
             try:
                 matches.append(analyze_uploaded_file(uploaded.getvalue(), uploaded.name))
+                successful_uploads.append(uploaded)
             except Exception as error:
                 st.error(f"Could not analyze {uploaded.name}: {error}")
     if not matches:
@@ -252,6 +272,17 @@ def main():
         f"Game timer: {summary['timer_seconds']} seconds  ·  "
         f"File: {selected['filename']}"
     )
+
+    st.markdown('<div class="mc-section">Interactive replay viewer</div>', unsafe_allow_html=True)
+    st.caption("Optional 2D visualization of recorded positions—not full Melee video or emulation.")
+    if st.toggle("Load the selected match in the 2D replay viewer", key=f"viewer_{chosen}"):
+        with st.spinner("Preparing finalized replay frames..."):
+            try:
+                viewer_data = viewer_from_uploaded_bytes(successful_uploads[chosen].getvalue())
+                viewer_data["openings"] = get_opening_markers(selected)
+                components.html(make_player_html(viewer_data), height=780, scrolling=True)
+            except Exception as error:
+                st.error(f"Replay Viewer could not load this match: {error}")
 
     st.markdown('<div class="mc-section">Match performance</div>', unsafe_allow_html=True)
     for index, player in enumerate(players):

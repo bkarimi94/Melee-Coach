@@ -1,0 +1,242 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+:root{color-scheme:dark; font-family:system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;
+ --bg:#101a30;--border:rgba(153,186,241,.22);--muted:#b8c6df;--cyan:#76dfff;--pink:#f4a2d5}
+*{box-sizing:border-box}body{margin:0;background:transparent;color:#eaf3ff}
+.viewer{background:#101b33;border:1px solid var(--border);border-radius:19px;overflow:hidden;padding:12px}
+.hud{display:grid;grid-template-columns:1fr auto 1fr;align-items:center;gap:10px;margin-bottom:12px}
+.player{min-width:0;background:#192943;border:1px solid var(--border);border-radius:12px;padding:9px 12px}
+.player.two{text-align:right}.player .name{font-size:12px;color:var(--muted);overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.player strong{font-size:21px}.player.one strong{color:var(--cyan)}.player.two strong{color:var(--pink)}
+.versus{font-weight:900;letter-spacing:.06em;color:#d5dfff;font-size:13px}
+canvas{width:100%;aspect-ratio:16/9;display:block;background:#0b1830;border-radius:12px;border:1px solid #334862}
+.info{display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;color:var(--muted);font-size:12px;padding:9px 3px}
+.controls{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:4px}
+button,select{border:1px solid #58749a;background:#223653;color:#ecf5ff;padding:8px 12px;border-radius:9px;font:inherit;font-size:13px;cursor:pointer}
+button:hover{background:#304b72}button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid #7ce1ff}
+button:disabled{opacity:.45;cursor:not-allowed}
+#play{background:#217da6;border-color:#50badb;min-width:76px;font-weight:800}
+#seek{min-width:120px;flex:1;accent-color:#76dfff;cursor:pointer}
+#readout{font-variant-numeric:tabular-nums;font-size:12px;color:#c0d0e9;white-space:nowrap}
+.openings{margin:10px 0 2px;display:flex;align-items:center;gap:5px;flex-wrap:wrap}
+.openings .heading{font-size:12px;color:var(--muted);margin-right:4px}
+.openings button{font-size:11px;padding:5px 7px}
+.openings .kill{border-color:#f5ca64;color:#ffe2a3}
+.note{margin-top:10px;padding-bottom:8px;font-size:11px;line-height:1.45;color:#9eb2d0}
+@media(max-width:610px){.hud{gap:5px}.player{padding:7px}.player strong{font-size:16px}.controls{gap:5px}button,select{padding:8px;font-size:12px}}
+</style>
+</head>
+<body>
+<div class="viewer">
+ <div class="hud">
+   <div class="player one"><div class="name" id="p0name">Player 1</div><strong id="p0pct">0%</strong> <span id="p0stocks">· 4 stocks</span></div>
+   <div class="versus">REPLAY</div>
+   <div class="player two"><div class="name" id="p1name">Player 2</div><strong id="p1pct">0%</strong> <span id="p1stocks">· 4 stocks</span></div>
+ </div>
+ <canvas id="field" width="960" height="540" aria-label="Schematic replay showing both characters' recorded positions"></canvas>
+ <div class="info"><span id="stage">Stage</span><span id="status">Frame 0</span></div>
+ <div class="controls">
+   <button id="restart" title="Restart replay">↺</button>
+   <button id="back" title="Previous frame">−1</button>
+   <button id="play" aria-label="Play or pause replay">▶ Play</button>
+   <button id="next" title="Next frame">+1</button>
+   <input id="seek" type="range" min="0" value="0" step="1" aria-label="Seek replay timeline">
+   <span id="readout">0:00 / 0:00</span>
+   <label for="speed" style="font-size:12px;color:#b8c6df">Speed</label>
+   <select id="speed" aria-label="Playback speed"><option value="0.5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option></select>
+ </div>
+ <div id="openings" class="openings" aria-label="Jump to offensive openings"></div>
+ <div class="note">2D visualization, not Dolphin gameplay footage. Positions come from Slippi; stage platforms are approximate. Playback runs at about 60 FPS, and match statistics are calculated separately.</div>
+</div>
+<script>
+"use strict";
+const DATA = /*__MELEE_REPLAY_DATA__*/;
+const frames = Array.isArray(DATA.frames) ? DATA.frames : [];
+const fps = Number(DATA.fps) || 60;
+const canvas = document.getElementById('field');
+const ctx = canvas.getContext('2d');
+const $ = id => document.getElementById(id);
+const seek = $('seek');
+seek.max = String(Math.max(0, frames.length - 1));
+let current = 0, playing = false, accumulated = 0, lastTime = null, speed = 1;
+const colors = ['#77e4ff', '#f3a1d5'];
+const nameOf = i => String((DATA.players[i] && DATA.players[i].name) || 'Player '+(i+1));
+const charOf = i => String((DATA.players[i] && DATA.players[i].character) || 'Unknown');
+$('p0name').textContent = nameOf(0) + ' · ' + charOf(0);
+$('p1name').textContent = nameOf(1) + ' · ' + charOf(1);
+$('stage').textContent = String(DATA.stage || 'Unknown stage') + ' · simplified stage diagram';
+if(DATA.truncated) $('stage').textContent += ' · shortened for safety';
+
+function stageShape(name) {
+ const stages = {
+  'Battlefield': {w:68, sides:[[-51,-22,28],[22,51,28]], top:[-17,17,53]},
+  'Dream Land': {w:77, sides:[[-60,-29,30],[29,60,30]], top:[-19,19,50]},
+  'Fountain of Dreams': {w:63, sides:[[-55,-23,24],[23,55,24]], top:[-18,18,45]},
+  "Yoshi's Story": {w:56, sides:[[-52,-22,23],[22,52,23]], top:[-18,18,42]},
+  'Pokémon Stadium': {w:87, sides:[[-63,-25,24],[25,63,24]], top:null},
+  'Final Destination': {w:85, sides:[], top:null}
+ };
+ return stages[name] || {w:74,sides:[[-58,-27,29],[27,58,29]],top:null};
+}
+function worldX(x){return 480 + x*4.05}
+function worldY(y){return 393 - y*4.05}
+function platform(x0,x1,y,base){
+ const left=worldX(x0),right=worldX(x1),py=worldY(y);
+ ctx.save();ctx.fillStyle=base?'#365b76':'#4d6b88';
+ ctx.beginPath();ctx.roundRect(left,py,right-left,base?18:10,5);ctx.fill();
+ ctx.fillStyle='#8bc4ea';ctx.fillRect(left+3,py,Math.max(0,right-left-6),3);
+ ctx.restore();
+}
+function drawStage(){
+ const backdrop=ctx.createLinearGradient(0,0,0,540);
+ backdrop.addColorStop(0,'#122c55');backdrop.addColorStop(.62,'#192344');backdrop.addColorStop(1,'#0a142c');
+ ctx.fillStyle=backdrop;ctx.fillRect(0,0,960,540);
+ ctx.strokeStyle='rgba(169,197,240,.09)';ctx.lineWidth=1;
+ for(let x=0;x<960;x+=48){ctx.beginPath();ctx.moveTo(x,0);ctx.lineTo(x,540);ctx.stroke();}
+ for(let y=0;y<540;y+=48){ctx.beginPath();ctx.moveTo(0,y);ctx.lineTo(960,y);ctx.stroke();}
+ const stage=stageShape(DATA.stage);
+ platform(-stage.w,stage.w,0,true);
+ for(const side of stage.sides){platform(side[0],side[1],side[2],false)}
+ if(stage.top) platform(stage.top[0],stage.top[1],stage.top[2],false);
+ ctx.fillStyle='rgba(215,230,255,.10)';ctx.font='900 45px system-ui';ctx.textAlign='center';
+ ctx.fillText(String(DATA.stage||'MELEE').toUpperCase(),480,87);
+}
+function drawPlayer(player,index){
+ if(!player || !Number.isFinite(player.x) || !Number.isFinite(player.y)) return;
+ const x=Math.max(19,Math.min(941,worldX(player.x)));
+ const y=Math.max(19,Math.min(521,worldY(player.y)));
+ const color=colors[index];
+ ctx.save();ctx.shadowColor=color;ctx.shadowBlur=21;
+ ctx.fillStyle=color;ctx.strokeStyle='#f5f9ff';ctx.lineWidth=3;
+ ctx.beginPath();ctx.arc(x,y,19,0,Math.PI*2);ctx.fill();ctx.stroke();ctx.shadowBlur=0;
+ const facing=player.facing===-1?-1:1;
+ ctx.strokeStyle='#14283e';ctx.lineWidth=4;ctx.beginPath();ctx.moveTo(x,y);ctx.lineTo(x+facing*13,y);ctx.stroke();
+ ctx.font='700 15px system-ui';ctx.fillStyle='#fff';ctx.textAlign='center';
+ const label=charOf(index).slice(0,16);
+ ctx.fillText(label,x,Math.max(18,y-29));
+ ctx.restore();
+}
+function timeText(seconds){
+ const whole=Math.max(0,Math.floor(seconds));
+ return Math.floor(whole/60)+':'+String(whole%60).padStart(2,'0');
+}
+function render(){
+ drawStage();
+ if(!frames.length){$('status').textContent='No frames';return;}
+ const frame=frames[current];
+ drawPlayer(frame.players[0],0);drawPlayer(frame.players[1],1);
+ for(let i=0;i<2;i++){
+   const p=frame.players[i]||{};
+   $(i===0?'p0pct':'p1pct').textContent=p.percent==null?'—%':Math.round(p.percent)+'%';
+   $(i===0?'p0stocks':'p1stocks').textContent=p.stocks==null?'· — stocks':'· '+p.stocks+' stocks';
+ }
+ seek.value=String(current);
+ const elapsed=(frame.frame-frames[0].frame)/fps;
+ const total=(frames[frames.length-1].frame-frames[0].frame)/fps;
+ $('readout').textContent=timeText(elapsed)+' / '+timeText(total);
+ $('status').textContent='Frame '+frame.frame+' · '+(current+1)+'/'+frames.length;
+ // Avoid replacing the Play/Pause button's text node on every animation frame.
+ // Repeated replacement can cancel clicks that begin on the button label.
+ const playLabel = playing ? '❚❚ Pause' : '▶ Play';
+ if ($('play').textContent !== playLabel) {
+   $('play').textContent = playLabel;
+ }
+}
+function pause(){playing=false;accumulated=0;lastTime=null;render()}
+function setCurrent(i){current=Math.max(0,Math.min(frames.length-1,i));render()}
+$('play').addEventListener('click',()=>{if(!frames.length)return;
+ if(playing){pause();return;}
+ if(current>=frames.length-1)setCurrent(0);
+ playing=true;lastTime=null;accumulated=0;render();
+});
+$('restart').addEventListener('click',()=>{pause();setCurrent(0)});
+$('back').addEventListener('click',()=>{pause();setCurrent(current-1)});
+$('next').addEventListener('click',()=>{pause();setCurrent(current+1)});
+seek.addEventListener('input', () => {
+ // Read the position BEFORE rendering, which otherwise resets seek.value.
+ const requestedFrameIndex = Number(seek.value);
+ // Stop playback without calling pause(), so we do not overwrite the dragged value.
+ playing = false;
+ accumulated = 0;
+ lastTime = null;
+ setCurrent(requestedFrameIndex);
+});
+$('speed').addEventListener('change',()=>{speed=Number($('speed').value)||1});
+document.addEventListener('keydown',event=>{
+ if(event.target.tagName==='INPUT'||event.target.tagName==='SELECT'||event.target.tagName==='BUTTON')return;
+ if(event.code==='Space'){event.preventDefault();$('play').click()}
+ if(event.code==='ArrowLeft'){event.preventDefault();pause();setCurrent(current-1)}
+ if(event.code==='ArrowRight'){event.preventDefault();pause();setCurrent(current+1)}
+});
+function nearestFrame(target){
+ let lo=0,hi=frames.length-1;
+ while(lo<hi){const mid=Math.floor((lo+hi)/2);if(frames[mid].frame<target)lo=mid+1;else hi=mid;}
+ return lo;
+}
+function openingButtons(){
+ const container=$('openings');
+ const openings=(Array.isArray(DATA.openings)?DATA.openings:[]).filter(o=>o&&Number.isInteger(o.frame)&&o.frame>=frames[0].frame&&o.frame<=frames[frames.length-1].frame);
+ if(!openings.length){container.style.display='none';return}
+ const label=document.createElement('span');label.className='heading';label.textContent='Jump to opening:';container.appendChild(label);
+ openings.slice(0,45).forEach(opening=>{
+   const button=document.createElement('button');button.type='button';
+   if(opening.kill)button.className='kill';
+   button.textContent='P'+(opening.player+1)+' · '+opening.frame+(opening.kill?' ★':'');
+   button.title='Jump to opening at frame '+opening.frame;
+   button.addEventListener('click',()=>{pause();setCurrent(nearestFrame(opening.frame))});
+   container.appendChild(button);
+ });
+}
+function animationTick(now){
+ if(playing){
+   if(lastTime!==null){
+     const dt=Math.min(150,now-lastTime);accumulated+=dt*fps*speed/1000;
+     const steps=Math.floor(accumulated);
+     if(steps>0){accumulated-=steps;current=Math.min(frames.length-1,current+steps);render();
+       if(current===frames.length-1)pause();}
+   }
+   lastTime=now;
+ }
+ requestAnimationFrame(animationTick);
+}
+if(frames.length){openingButtons();render();requestAnimationFrame(animationTick)}
+else{$('status').textContent='No frames to display';}
+</script>
+
+<script>
+// Fit the embedded Streamlit iframe to the viewer content instead of keeping
+// the original large fixed-height gray area below short replays.
+(function fitReplayFrame() {
+  const viewer = document.querySelector('.viewer');
+  if (!viewer) return;
+
+  function resize() {
+    try {
+      // Streamlit embeds this HTML in a same-origin iframe.
+      const frame = window.frameElement;
+      if (!frame) return; // app.py retains a safe height/scroll fallback.
+      const needed = Math.ceil(viewer.getBoundingClientRect().bottom) + 4;
+      if (Math.abs(frame.getBoundingClientRect().height - needed) > 2) {
+        frame.style.height = `${needed}px`;
+      }
+    } catch (error) {
+      // Some embedding environments disallow resizing the parent iframe.
+      // Scrolling remains enabled in app.py as a fallback.
+    }
+  }
+
+  // Opening buttons may wrap differently depending on browser/window width.
+  if (typeof ResizeObserver !== 'undefined') {
+    new ResizeObserver(resize).observe(viewer);
+  }
+  window.addEventListener('resize', resize);
+  window.addEventListener('load', resize);
+  requestAnimationFrame(resize);
+})();
+</script>
+</body>
+</html>
